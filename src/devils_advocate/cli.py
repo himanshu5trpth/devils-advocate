@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from . import __version__
+from .adr import ADRRecord, adr_to_trial, export_verdict_to_adr, import_adr_file, parse_adr
 from .engine import DialecticalTrial, build_architecture_demo_trial, compute_sensitivity, evaluate_trial
 from .mcp_server import MCPServer
 from .models import ArgumentNode, InferenceRule, Premise
@@ -132,6 +133,15 @@ def build_parser() -> argparse.ArgumentParser:
     exp_p = sub.add_parser("export", help="Export trial and verdict.")
     exp_p.add_argument("--trial-id")
 
+    adr_imp_p = sub.add_parser("import-adr", help="Import a MADR/Nygard ADR.md into an ASPIC+ trial.")
+    adr_imp_p.add_argument("--path", required=True, help="Path to ADR.md file.")
+    adr_imp_p.add_argument("--trial-id", help="Trial identifier (default derived from title).")
+    adr_imp_p.add_argument("--save", action="store_true", help="Persist imported trial to SQLite WAL store.")
+
+    adr_exp_p = sub.add_parser("export-adr", help="Export a grounded verdict back into an ADR.md decision section.")
+    adr_exp_p.add_argument("--path", required=True, help="Path to ADR.md file.")
+    adr_exp_p.add_argument("--trial-id", required=True, help="Trial identifier.")
+
     sub.add_parser("mcp", help="Start stdio MCP 2026 JSON-RPC 2.0 server.")
 
     host_p = sub.add_parser("install-host", help="Print MCP host registration snippet.")
@@ -225,6 +235,36 @@ def main(argv: Sequence[str] | None = None) -> int:
                             f"{item.statement}\n    Impact: {item.impact_summary}"
                         )
                     _write_or_print("\n".join(lines), args.output, args.dry_run, args.quiet)
+            return 0
+
+        if args.command == "import-adr":
+            trial = import_adr_file(args.path, trial_id=args.trial_id)
+            rendered = format_output(
+                trial,
+                args.format,
+                no_color=args.no_color,
+                verbose=args.verbose,
+            )
+            _write_or_print(rendered, args.output, args.dry_run, args.quiet)
+            if args.save and not args.dry_run:
+                ensure_contained_path(db_path, cwd)
+                intent = ActionIntent.create("import-adr", db_path, trial.to_dict())
+                store.append_event(trial, "import-adr", trial.to_dict(), intent)
+            return 0
+
+        if args.command == "export-adr":
+            trial = _load_trial_or_demo(store, args.trial_id)
+            verdict = evaluate_trial(trial)
+            ensure_contained_path(Path(args.path), cwd)
+            new_content = export_verdict_to_adr(Path(args.path), trial, verdict, dry_run=args.dry_run)
+            _write_or_print(
+                f"Verdict injected into {args.path}"
+                if not args.dry_run
+                else f"[dry-run] Would inject verdict into {args.path}",
+                args.output,
+                args.dry_run,
+                args.quiet,
+            )
             return 0
 
         if args.command == "challenge":
